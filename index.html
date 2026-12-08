@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>发布检查台</title>
+<style>
+  :root { color-scheme: light; font: 16px/1.6 system-ui, sans-serif; background: #f3f5f0; color: #202820; }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; }
+  main { width: min(54rem, 100% - 2rem); margin: 4rem auto; }
+  h1 { margin: 0; font-size: clamp(2.25rem, 7vw, 3.75rem); line-height: 1.15; }
+  header p { color: #4e5f53; max-width: 38rem; }
+  .panel { margin-top: 1.6rem; padding: clamp(1rem, 4vw, 2rem); border: 1px solid #cdd7cb; border-radius: 1rem; background: #fff; }
+  .actions { display: flex; flex-wrap: wrap; gap: .65rem; align-items: center; }
+  button, .picker { font: inherit; padding: .5rem 1rem; color: #203c31; border: 1px solid #afc5ba; border-radius: .5rem; background: #fff; cursor: pointer; }
+  .picker { background: #234b3d; color: #fff; border-color: #234b3d; }
+  .picker:focus-within, button:focus-visible { outline: 3px solid #147864; outline-offset: 3px; }
+  .picker input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  h2 { margin: 0; font-size: 1.25rem; }
+  dl { margin: 1rem 0 0; }
+  dl div { display: grid; grid-template-columns: 7rem 1fr; gap: .75rem; padding: .65rem 0; border-top: 1px solid #e0e7df; }
+  dt { font-weight: 600; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  #matches { padding-inline-start: 1.4rem; overflow-wrap: anywhere; }
+  #matches:empty { display: none; }
+  .note { color: #4e5f53; font-size: .91rem; }
+  @media (max-width: 36rem) { main { margin-block: 2rem; } }
+</style>
+<main>
+  <header>
+    <h1>发布检查台</h1>
+    <p>公开仓库前，检查项目根目录有没有 README 和许可证，并找出需要人工核实的文件名。检查在浏览器中完成。</p>
+  </header>
+  <section class="panel" aria-label="选择待检查项目">
+    <div class="actions">
+      <label class="picker">选择项目目录<input id="files" type="file" webkitdirectory multiple></label>
+      <button id="demo" type="button">试用示例</button>
+    </div>
+    <p id="status" class="note" role="status">只检查文件名，不读取文件内容，也不发送数据。</p>
+  </section>
+  <section id="results" class="panel" aria-labelledby="result-heading" hidden>
+    <h2 id="result-heading">检查结果</h2>
+    <dl>
+      <div><dt>README</dt><dd id="readme"></dd></div>
+      <div><dt>许可证</dt><dd id="license"></dd></div>
+      <div><dt>人工复核</dt><dd id="review"></dd></div>
+    </dl>
+    <ul id="matches"></ul>
+    <p class="note">这些结果来自当前目录的文件名。发布前还应检查实际提交内容、Git 历史和文件内的凭据。</p>
+    <button id="download" type="button">保存 Markdown 报告</button>
+  </section>
+</main>
+<script>
+  'use strict';
+
+  const ignoredDirectories = new Set(['.git', 'node_modules', '.venv', '__pycache__']);
+  const pathsForDemo = [
+    '示例项目/README.md', '示例项目/LICENSE', '示例项目/.env.local',
+    '示例项目/.env.example', '示例项目/config/dev.key', '示例项目/src/index.js'
+  ];
+
+  function auditProject(paths) {
+    const result = { readme: '', license: '', candidates: [], checked: 0, omitted: 0 };
+    for (const path of paths) {
+      const parts = path.split('/').slice(1);
+      const filename = parts.pop();
+      if (!filename) continue;
+      if (parts.some(part => ignoredDirectories.has(part.toLowerCase()))) {
+        result.omitted++;
+        continue;
+      }
+      result.checked++;
+      if (parts.length === 0) {
+        if (!result.readme && /^readme(?:\.[^.]+)?$/i.test(filename)) result.readme = filename;
+        if (!result.license && /^(?:licen[cs]e|copying)(?:\.[^.]+)?$/i.test(filename)) result.license = filename;
+      }
+      const type = potentialSecretType(filename);
+      if (type) result.candidates.push({ path: [...parts, filename].join('/'), type });
+    }
+    return result;
+  }
+
+  function potentialSecretType(filename) {
+    if (/^\.env(?:\.|$)/i.test(filename) && !/\.(?:example|template|sample)$/i.test(filename)) return '环境变量文件';
+    if (/^(?:\.npmrc|\.pypirc|\.netrc|credentials\.json|secrets\.ya?ml)$/i.test(filename)) return '可能包含凭据的配置';
+    if (/\.(?:pem|key|p12|pfx|jks|keystore)$/i.test(filename) || /^id_(?:rsa|dsa|ecdsa|ed25519)$/i.test(filename)) return '可能包含密钥或证书';
+    return '';
+  }
+
+  const byId = id => document.getElementById(id);
+  let report = '';
+
+  function showResults(paths) {
+    const result = auditProject(paths);
+    const readme = result.readme || '项目根目录未发现';
+    const license = result.license || '项目根目录未发现';
+    const review = `${result.candidates.length} 个文件名需要检查`;
+    byId('status').textContent = `检查了 ${result.checked} 个文件名，跳过版本控制、依赖及缓存目录中的 ${result.omitted} 个文件。`;
+    byId('readme').textContent = readme;
+    byId('license').textContent = license;
+    byId('review').textContent = review;
+    byId('matches').replaceChildren(...result.candidates.map(({ path, type }) => {
+      const item = document.createElement('li');
+      item.textContent = `${path} · ${type}`;
+      return item;
+    }));
+    const escapeMarkdown = value => value.replace(/[\\`*_{}\[\]<>]/g, '\\$&').replace(/[\r\n]/g, ' ');
+    report = [
+      '# 发布检查报告', '', `- 已检查 ${result.checked} 个文件名`,
+      `- README：${escapeMarkdown(readme)}`, `- 许可证：${escapeMarkdown(license)}`,
+      `- 人工复核：${review}`,
+      ...result.candidates.map(({ path, type }) => `  - ${escapeMarkdown(path)}（${type}）`), '',
+      '仅依据文件名检查。请另行检查提交内容、Git 历史和文件内的凭据。', ''
+    ].join('\n');
+    byId('results').hidden = false;
+  }
+
+  byId('files').addEventListener('change', event => {
+    const input = event.currentTarget;
+    const paths = Array.from(input.files, file => file.webkitRelativePath);
+    if (paths.length) showResults(paths);
+    input.value = '';
+  });
+
+  byId('demo').addEventListener('click', () => showResults(pathsForDemo));
+
+  byId('download').addEventListener('click', () => {
+    const url = URL.createObjectURL(new Blob([report], { type: 'text/markdown;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'release-check-report.md';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+</script>
+</html>
